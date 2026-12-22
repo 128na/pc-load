@@ -1,0 +1,49 @@
+[package]
+name = "pc-load"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "CPU・GPU・メモリ・ディスクの負荷を通知領域と CLI で確かめる Windows 用の小さなアプリ"
+
+[lib]
+name = "pc_load"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pc-load"
+path = "src/bin/pc-load.rs"
+
+[[bin]]
+name = "pc-load-tray"
+path = "src/bin/pc-load-tray.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+
+[dependencies.windows-sys]
+version = "0.61"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_Time",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

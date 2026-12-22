@@ -1,0 +1,27 @@
+# pc-load の設定。保存すると、常駐は次の計測から、CLI は次の呼び出しから使う。
+# 境目は仮の値（2026-12-23）。使ってみて合わなければ変える。
+# medium 以上で「中」、high 以上で「高」。単位は %。
+
+# 測る間隔（秒、1〜60）
+interval_s = 5
+
+[cpu]
+medium = 50
+high = 85
+
+[gpu]
+medium = 50
+high = 85
+
+[gpu_memory]
+medium = 60
+high = 85
+
+[memory]
+medium = 60
+high = 85
+
+# 使用中の時間の割合（空き容量ではない）
+[disk]
+medium = 40
+high = 80

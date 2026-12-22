@@ -1,0 +1,6 @@
+# VC++ ランタイムを exe に含める。ビルドで全コアを使わない（描画などほかの作業を遅くしないため）。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[build]
+jobs = 4
