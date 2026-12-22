@@ -68,7 +68,7 @@ fn main() -> ExitCode {
         std::thread::sleep(Duration::from_secs(1));
         live_sample = sampler.as_mut().and_then(|s| s.sample(f64::MAX));
         tops = before.map(|(a, t0)| {
-            let (idle, total) = t0.zip(sys::cpu_times()).map_or((0, 0), |(x, y)| (y.0 - x.0, y.1 - x.1));
+            let (idle, total) = t0.zip(sys::cpu_times()).map_or((0, 0), |(x, y)| (y.0.saturating_sub(x.0), y.1.saturating_sub(x.1)));
             procs::top(&a, &procs::snapshot(), total.saturating_sub(idle), total, 3)
         });
     }

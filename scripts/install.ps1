@@ -18,10 +18,19 @@ try {
 & (Join-Path $out 'pc-load.exe') stop
 if ($LASTEXITCODE) { throw '常駐を止められない。設置済みの物はそのまま' }
 
-foreach ($n in $names) { Copy-Item (Join-Path $out $n) (Join-Path $Dest $n) -Force }
-
-# エクスプローラーから起動させる。このスクリプトを呼んだアプリを閉じても残り、環境も引き継がない
-explorer.exe (Join-Path $Dest 'pc-load-tray.exe')
+try {
+    foreach ($n in $names) {
+        # ほかのセッションが CLI を呼んでいる間は書き換えられないので、少し待ってやり直す
+        for ($i = 1; ; $i++) {
+            try { Copy-Item (Join-Path $out $n) (Join-Path $Dest $n) -Force; break }
+            catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 500 }
+        }
+    }
+} finally {
+    # 入れ替えに失敗しても常駐は戻す。エクスプローラーから起動させるので、
+    # このスクリプトを呼んだアプリを閉じても残り、環境も引き継がない
+    explorer.exe (Join-Path $Dest 'pc-load-tray.exe')
+}
 foreach ($i in 1..50) {
     if (Get-Process pc-load-tray -ErrorAction SilentlyContinue) { "設置して常駐を始めた: $Dest"; exit 0 }
     Start-Sleep -Milliseconds 200

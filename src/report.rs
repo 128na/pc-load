@@ -110,7 +110,7 @@ pub fn build(i: &Input) -> Value {
         history.insert(format!("recorded_s_{name}"), got.round().into());
         // 期間の端は計測の間隔の分だけ欠けるので、その分は大目に見る
         let need = (secs * COMPLETE).min(secs - 2.0 * c.interval_s as f64).max(0.0);
-        history.insert(format!("complete_{name}"), (got >= need).into());
+        history.insert(format!("complete_{name}"), (got > 0.0 && got >= need).into());
     }
 
     let mut gpu = item(i, c.gpu, |s| s.gpu, "gpu");

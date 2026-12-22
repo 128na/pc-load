@@ -262,7 +262,10 @@ impl App {
             for (d, s) in n.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
                 *d = s;
             }
-            let ok = Shell_NotifyIconW(if self.added { NIM_MODIFY } else { NIM_ADD }, &n) != 0;
+            // PC が混んでいると、届いているのに時間切れで失敗が返ることがある。こちらの控えと
+            // 実際の有無がずれても固まらないよう、駄目ならもう一方も試す
+            let order = if self.added { [NIM_MODIFY, NIM_ADD] } else { [NIM_ADD, NIM_MODIFY] };
+            let ok = order.into_iter().any(|m| Shell_NotifyIconW(m, &n) != 0);
             if !self.icon.is_null() {
                 DestroyIcon(self.icon);
             }
