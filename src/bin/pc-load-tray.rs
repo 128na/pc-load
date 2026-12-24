@@ -6,7 +6,9 @@ use pc_load::icon::{self, Bar, Load};
 use pc_load::sampler::{busiest, Sampler};
 use pc_load::stats::{summarize, Point, Threshold};
 use pc_load::store::{self, percent, percent_of, series, Sample};
+use pc_load::startup::Startup;
 use pc_load::sys::{self, wide};
+use pc_load::tip::{self, Row};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::mem::{size_of, zeroed};
@@ -27,7 +29,8 @@ const ICON_AVG_S: f64 = 15.0;
 const MENU_TASKMGR: usize = 1;
 const MENU_CONFIG: usize = 2;
 const MENU_FOLDER: usize = 3;
-const MENU_QUIT: usize = 4;
+const MENU_STARTUP: usize = 4;
+const MENU_QUIT: usize = 5;
 
 struct App {
     hwnd: HWND,
@@ -131,6 +134,8 @@ fn open(target: &str) {
 }
 
 fn menu(hwnd: HWND) {
+    let startup = Startup::current();
+    let registered = startup.as_ref().is_ok_and(Startup::is_on);
     unsafe {
         let m = CreatePopupMenu();
         for (id, label) in [
@@ -138,9 +143,16 @@ fn menu(hwnd: HWND) {
             (MENU_CONFIG, "設定ファイルを開く"),
             (MENU_FOLDER, "記録のフォルダを開く"),
             (0, ""),
+            (MENU_STARTUP, "スタートアップに登録"),
+            (0, ""),
             (MENU_QUIT, "終了"),
         ] {
-            AppendMenuW(m, if id == 0 { MF_SEPARATOR } else { MF_STRING }, id, wide(label).as_ptr());
+            let kind = match id {
+                0 => MF_SEPARATOR,
+                MENU_STARTUP if registered => MF_STRING | MF_CHECKED,
+                _ => MF_STRING,
+            };
+            AppendMenuW(m, kind, id, wide(label).as_ptr());
         }
         let mut p = zeroed();
         GetCursorPos(&mut p);
@@ -155,6 +167,12 @@ fn menu(hwnd: HWND) {
                 ShellExecuteW(null_mut(), null(), wide("notepad.exe").as_ptr(), file.as_ptr(), null(), SW_SHOWNORMAL);
             }
             MENU_FOLDER => open(&config::home().to_string_lossy()),
+            MENU_STARTUP => {
+                if !startup.is_ok_and(|s| s.set(!registered).is_ok()) {
+                    let text = wide("スタートアップの登録を変えられませんでした。");
+                    MessageBoxW(hwnd, text.as_ptr(), wide("pc-load").as_ptr(), MB_OK | MB_ICONWARNING);
+                }
+            }
             MENU_QUIT => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
@@ -210,7 +228,6 @@ impl App {
         // 全体と AI の分は測り方が違うので、平均してから、全体を超えないようにそろえる
         let part = |f: &dyn Fn(&Sample) -> Option<f64>, all: Option<f64>| Some(avg(series(recent, f), c.cpu)?.min(all?));
         let cpu_ai = part(&|s| s.agent.cpu, cpu);
-        let cpu_unknown = part(&|s| s.agent.cpu_unknown, cpu);
         let gpu_ai = part(&|s| s.agent.gpu, gpu);
         let gpu_mem_ai = part(&|s| percent_of(s.agent.gpu_mem, s.gpu_mem), gpu_mem);
         let mem_ai = part(&|s| percent_of(s.agent.mem, s.mem), mem);
@@ -233,32 +250,18 @@ impl App {
             bar(disk.map(|d| d.1), None, c.disk),
         ];
 
-        let line = |name: &str, v: Option<f64>, th: Threshold| match v {
-            Some(v) => format!("{name} {v:.0}% {}", th.level(v).ja()),
-            None => format!("{name} －"),
-        };
-        let ai = |v: Option<f64>| v.map_or("AI －".to_string(), |v| format!("AI {v:.0}%"));
-        let free = |m: Option<(f64, f64)>| m.map_or(String::new(), |(u, t)| format!("・空き{:.0}GB", t - u));
-        let unknown = cpu_unknown.map_or(String::new(), |v| format!("・不明{v:.0}%"));
-        let mut tip = if last.is_none() {
-            "pc-load 計測中".to_string()
-        } else {
-            [
-                line("CPU", cpu, c.cpu) + &format!("（{}{unknown}）", ai(cpu_ai)),
-                line("GPU", gpu, c.gpu) + &format!("（{}）", ai(gpu_ai)),
-                line("GPUメモリ", gpu_mem, c.gpu_memory) + &format!("（{}{}）", ai(gpu_mem_ai), free(last.and_then(|s| s.gpu_mem))),
-                line("メモリ", mem, c.memory) + &format!("（{}{}）", ai(mem_ai), free(last.and_then(|s| s.mem))),
-                line(&format!("ディスク {}", disk.map_or("", |d| d.0)), disk.map(|d| d.1), c.disk),
-            ]
-            .join("\n")
-        };
-        // ツールチップは 127 文字までなので、切れて困る物を先に置く
-        if self.config_error.is_some() {
-            tip = format!("設定に誤りあり\n{tip}");
-        }
-        if self.write_error {
-            tip = format!("記録を書けない\n{tip}");
-        }
+        let row = |name, value, threshold, agent, capacity| Row { name, value, threshold, agent, capacity };
+        let disk_name = format!("ディスク {}", disk.map_or("", |d| d.0));
+        let rows = [
+            row("CPU", cpu, c.cpu, Some(cpu_ai), None),
+            row("GPU", gpu, c.gpu, Some(gpu_ai), None),
+            row("GPUメモリ", gpu_mem, c.gpu_memory, Some(gpu_mem_ai), last.and_then(|s| s.gpu_mem)),
+            row("メモリ", mem, c.memory, Some(mem_ai), last.and_then(|s| s.mem)),
+            row(&disk_name, disk.map(|d| d.1), c.disk, None, None),
+        ];
+        let notes = [(self.write_error, "記録を書けない"), (self.config_error.is_some(), "設定に誤りあり")];
+        let notes: Vec<&str> = notes.iter().filter(|n| n.0).map(|n| n.1).collect();
+        let tip = tip::text(&notes, if last.is_some() { &rows } else { &[] });
         self.update(&bars, tip);
     }
 
@@ -277,7 +280,7 @@ impl App {
             n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
             n.uCallbackMessage = WM_ICON;
             n.hIcon = icon;
-            for (d, s) in n.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
+            for (d, s) in n.szTip.iter_mut().take(tip::MAX).zip(tip.encode_utf16()) {
                 *d = s;
             }
             // PC が混んでいると、届いているのに時間切れで失敗が返ることがある。こちらの控えと

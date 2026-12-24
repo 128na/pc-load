@@ -6,6 +6,8 @@ pub mod nvml;
 pub mod procs;
 pub mod report;
 pub mod sampler;
+pub mod startup;
 pub mod stats;
 pub mod store;
 pub mod sys;
+pub mod tip;
