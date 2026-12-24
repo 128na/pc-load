@@ -1,5 +1,5 @@
 ﻿# ビルドして D:\bin に置き、常駐を始める。作り直しのときも同じ（常駐を止めて入れ替える）。
-# 自動起動の登録は autostart.ps1 に分けてある。
+# 自動起動は、アイコンの右クリックのメニューから登録する。
 param([string]$Dest = 'D:\bin')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot

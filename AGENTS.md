@@ -17,7 +17,8 @@ CPU・GPU・メモリ・ディスクの負荷を、通知領域のアイコン�
 | --- | --- |
 | `src/stats.rs` | 段階の判定と期間の集計（OS に触れない） |
 | `src/report.rs` | CLI の JSON と表の組み立て（OS に触れない） |
-| `src/icon.rs` | アイコンの絵（OS に触れない） |
+| `src/icon.rs`・`src/tip.rs` | アイコンの絵と、触れたときの文（OS に触れない） |
+| `src/startup.rs` | スタートアップの登録と解除（`HKCU`） |
 | `src/agent.rs` | AI の分のプロセスの見分けと、CPU・メモリの内訳（OS に触れない） |
 | `src/store.rs` | 記録の追記・読み出し・古い分の削除 |
 | `src/config.rs`・`config.default.toml` | 設定。初めの値は両方にあり、一致をテストで確かめる |
@@ -31,6 +32,7 @@ cargo test
 cargo clippy
 cargo run --release --example icon_preview -- 出力先.bmp   # アイコンの見本
 .\scripts\install.ps1                                      # ビルドして D:\bin と入れ替える
+.\scripts\package.ps1                                      # 配布用の zip を target\dist に作る
 ```
 
 - ビルドは 4 並列に抑えてある（`.cargo/config.toml`）。この PC では描画などが同時に動くので、全コアを使う試験をしない。

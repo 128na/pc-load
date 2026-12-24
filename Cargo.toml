@@ -1,8 +1,10 @@
 [package]
 name = "pc-load"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
+license = "MIT"
+repository = "https://github.com/128na/pc-load"
 description = "CPU・GPU・メモリ・ディスクの負荷を通知領域と CLI で確かめる Windows 用の小さなアプリ"
 
 [lib]

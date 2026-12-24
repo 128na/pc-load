@@ -86,36 +86,66 @@ fn item(i: &Input, th: Threshold, f: impl Fn(&Sample) -> Option<f64>, err_key: &
     m
 }
 
-/// `total` のうち、`part` の分（%）。測り方の違いで全体を超えないようにそろえる。
-fn part(i: &Input, total: impl Fn(&Sample) -> Option<f64>, part: impl Fn(&Sample) -> Option<f64>, err_key: &str) -> Value {
+/// `total` のうち、`part` の分とそれ以外（%）。測り方の違いで全体を超えないようにそろえる。
+fn split(
+    i: &Input,
+    total: impl Fn(&Sample) -> Option<f64>,
+    part: impl Fn(&Sample) -> Option<f64>,
+    err_key: &str,
+) -> (Value, Value) {
     let th = Threshold { medium: 0.0, high: 0.0 };
     let points = series(i.samples, &part);
     // 比べる全体も、AI の分を測れた時間だけにする。内訳の無い古い記録に引きずられないため
     let all = series(i.samples, |s| part(s).and_then(|_| total(s)));
-    let cap = |v: Option<f64>, all: Option<f64>| Some(round1(v?.min(all?)));
-    let window = |secs| cap(summarize(&points, i.now, secs, th).map(|w| w.avg), summarize(&all, i.now, secs, th).map(|w| w.avg));
+    let pair = |part: Option<f64>, all: Option<f64>| {
+        let (part, all) = (round1(part?.min(all?)), round1(all?));
+        Some((part, round1(all - part)))
+    };
+    let window = |secs| {
+        let avg = |p: &[Point]| summarize(p, i.now, secs, th).map(|w| w.avg);
+        pair(avg(&points), avg(&all))
+    };
     let now = match i.live {
-        Some(s) => cap(part(s), total(s)),
+        Some(s) => pair(part(s), total(s)),
         None => window(60.0),
     };
-    let mut m = Map::new();
-    m.insert("status".into(), if now.is_some() { "ok" } else { "unavailable" }.into());
-    if now.is_none() {
-        let last = i.live.or(i.samples.last());
-        m.insert("error".into(), last.and_then(|s| s.err.get(err_key)).map_or("not measured", String::as_str).into());
-    }
-    m.insert("now".into(), now.into());
-    m.insert("avg_5m".into(), window(300.0).into());
-    let mut long = |secs: f64, name: &str| {
-        m.insert(format!("avg_{name}"), window(secs).into());
-        let covered = summarize(&points, i.now, secs, th).map_or(0.0, |w| w.covered_s.round());
-        m.insert(format!("measured_s_{name}"), covered.into());
+    let (mut a, mut b) = (Map::new(), Map::new());
+    let mut both = |key: String, v: Option<(f64, f64)>| {
+        a.insert(key.clone(), v.map(|v| v.0).into());
+        b.insert(key, v.map(|v| v.1).into());
     };
-    long(HOUR, "1h");
+    both("now".into(), now);
+    both("avg_5m".into(), window(300.0));
+    let mut spans = vec![(HOUR, "1h")];
     if i.day {
-        long(DAY, "24h");
+        spans.push((DAY, "24h"));
     }
-    m.into()
+    for (secs, name) in spans {
+        both(format!("avg_{name}"), window(secs));
+        let covered = summarize(&points, i.now, secs, th).map_or(0.0, |w| w.covered_s.round());
+        both(format!("measured_s_{name}"), Some((covered, covered)));
+    }
+    for m in [&mut a, &mut b] {
+        m.insert("status".into(), if now.is_some() { "ok" } else { "unavailable" }.into());
+        if now.is_none() {
+            let last = i.live.or(i.samples.last());
+            m.insert("error".into(), last.and_then(|s| s.err.get(err_key)).map_or("not measured", String::as_str).into());
+        }
+    }
+    (a.into(), b.into())
+}
+
+/// 項目に、AI の分（`agent`）とその他の分（`other`）を足す。
+fn add_split(
+    m: &mut Map<String, Value>,
+    i: &Input,
+    total: impl Fn(&Sample) -> Option<f64>,
+    part: impl Fn(&Sample) -> Option<f64>,
+    err_key: &str,
+) {
+    let (agent, other) = split(i, total, part, err_key);
+    m.insert("agent".into(), agent);
+    m.insert("other".into(), other);
 }
 
 fn capacity(i: &Input, m: &mut Map<String, Value>, f: impl Fn(&Sample) -> Option<(f64, f64)>) {
@@ -146,18 +176,17 @@ pub fn build(i: &Input) -> Value {
     }
 
     let mut cpu = item(i, c.cpu, |s| s.cpu, "cpu");
-    cpu.insert("agent".into(), part(i, |s| s.cpu, |s| s.agent.cpu, "agent"));
-    cpu.insert("unknown".into(), part(i, |s| s.cpu, |s| s.agent.cpu_unknown, "agent"));
+    add_split(&mut cpu, i, |s| s.cpu, |s| s.agent.cpu, "agent");
+    cpu.insert("unknown".into(), split(i, |s| s.cpu, |s| s.agent.cpu_unknown, "agent").0);
     let mut gpu = item(i, c.gpu, |s| s.gpu, "gpu");
-    gpu.insert("agent".into(), part(i, |s| s.gpu, |s| s.agent.gpu, "gpu_agent"));
+    add_split(&mut gpu, i, |s| s.gpu, |s| s.agent.gpu, "gpu_agent");
     let mut gpu_mem = item(i, c.gpu_memory, |s| percent(s.gpu_mem), "gpu");
     capacity(i, &mut gpu_mem, |s| s.gpu_mem);
-    let gpu_mem_agent = |s: &Sample| percent_of(s.agent.gpu_mem, s.gpu_mem);
-    gpu_mem.insert("agent".into(), part(i, |s| percent(s.gpu_mem), gpu_mem_agent, "gpu_agent"));
+    add_split(&mut gpu_mem, i, |s| percent(s.gpu_mem), |s| percent_of(s.agent.gpu_mem, s.gpu_mem), "gpu_agent");
     gpu.insert("memory".into(), gpu_mem.into());
     let mut memory = item(i, c.memory, |s| percent(s.mem), "memory");
     capacity(i, &mut memory, |s| s.mem);
-    memory.insert("agent".into(), part(i, |s| percent(s.mem), |s| percent_of(s.agent.mem, s.mem), "agent"));
+    add_split(&mut memory, i, |s| percent(s.mem), |s| percent_of(s.agent.mem, s.mem), "agent");
 
     // 途中で外したドライブも、記録があれば出す
     let mut names: BTreeSet<&str> = i.samples.iter().flat_map(|s| s.disks.keys().map(String::as_str)).collect();
@@ -257,9 +286,9 @@ pub fn text(v: &Value) -> String {
         if m["status"] == "unavailable" {
             s += &format!("            測れない: {}\n", m["error"].as_str().unwrap_or(""));
         }
-        for (label, key) in [("  うちAI", "agent"), ("  不明", "unknown")] {
+        for (label, key) in [("  AI", "agent"), ("  その他", "other")] {
             let Some(p) = m.get(key) else { continue };
-            let pad = " ".repeat(if key == "agent" { 4 } else { 6 });
+            let pad = " ".repeat(if key == "agent" { 8 } else { 4 });
             let cell = |v: &Value| v.as_f64().map_or("     －   ".into(), |n| format!("{n:5.1}%   "));
             s += &format!("{label}{pad}{}  {}  {}\n", cell(&p["now"]), cell(&p["avg_5m"]), cell(&p["avg_1h"]));
         }
@@ -358,6 +387,9 @@ mod tests {
         assert_eq!(v["cpu"]["agent"]["avg_5m"], 13.0);
         assert_eq!(v["cpu"]["agent"]["measured_s_1h"], 3600.0);
         assert_eq!(v["cpu"]["unknown"]["now"], 3.0);
+        assert_eq!((&v["cpu"]["other"]["now"], &v["cpu"]["other"]["avg_5m"]), (&json!(45.0), &json!(13.0)));
+        assert_eq!(v["memory"]["other"]["now"], 18.7); // 25 - 6.3
+        assert_eq!(v["gpu"]["other"]["now"], Value::Null);
         assert_eq!(v["memory"]["agent"]["now"], 6.3); // 8 / 128 GB
         // 測れないのは 0 と違う
         assert_eq!(v["gpu"]["agent"]["now"], Value::Null);
@@ -377,6 +409,7 @@ mod tests {
         let v = run(&s, Monitor::Running, None);
         assert_eq!(v["cpu"]["agent"]["avg_1h"], 45.0);
         assert_eq!(v["cpu"]["agent"]["measured_s_1h"], 300.0);
+        assert_eq!(v["cpu"]["other"]["avg_1h"], 45.0);
     }
 
     #[test]
