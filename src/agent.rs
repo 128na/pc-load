@@ -172,6 +172,12 @@ mod tests {
         // 50 の親だった 20 は終わり、番号を claude が使い回した
         t.advance([(20, p("claude.exe", 1, 9, 0)), (50, p("game.exe", 20, 3, 0))].into(), 0, 100, no_env);
         assert!(t.is_agent(20) && !t.is_agent(50));
+        // 1 回目に環境を読めず、claude の判定が先に決まっていても同じ
+        let mut t = tracker();
+        for env in [None, Some(false)] {
+            t.advance([(20, p("claude.exe", 1, 9, 0)), (50, p("game.exe", 20, 3, 0))].into(), 0, 100, |_, _| env);
+        }
+        assert!(!t.is_agent(50));
         // claude の番号を別のプロセスが使い回した
         t.advance([(20, p("notepad.exe", 1, 12, 7))].into(), 7, 100, no_env);
         assert!(!t.is_agent(20));
