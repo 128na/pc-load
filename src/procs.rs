@@ -1,15 +1,25 @@
 //! 負荷の高いプロセス。同じ名前の物はまとめる。
-use crate::sys::GIB;
+use crate::sys::{open_process, Handle, GIB};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
+use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ};
 
+#[derive(Default)]
 pub struct Proc {
-    name: String,
+    pub name: String,
     /// 始まった時刻。番号の使い回しを見分ける
-    created: i64,
+    pub created: i64,
     /// CPU 時間の累計（100 ns）
-    cpu: u64,
-    mem: u64,
+    pub cpu: u64,
+    /// 起動元の番号。先に終わっていて、別のプロセスが使い回していることもある
+    pub parent: u32,
+    pub session: u32,
+    pub mem: u64,
+    /// `mem` のうち、ほかのプロセスと共有していない分
+    pub private: u64,
 }
 
 /// SYSTEM_PROCESS_INFORMATION の、使う所までの並び（x64）
@@ -18,7 +28,8 @@ pub struct Proc {
 struct Entry {
     next: u32,
     _threads: u32,
-    _reserved: [i64; 3],
+    private: i64,
+    _reserved: [i64; 2],
     created: i64,
     user: i64,
     kernel: i64,
@@ -27,8 +38,9 @@ struct Entry {
     name: *const u16,
     _priority: i32,
     pid: usize,
-    _parent: usize,
-    _handles_session: [u32; 2],
+    parent: usize,
+    _handles: u32,
+    session: u32,
     _key: usize,
     _virtual: [usize; 2],
     _faults: u32,
@@ -40,6 +52,7 @@ const _: () = assert!(std::mem::offset_of!(Entry, pid) == 0x50 && std::mem::offs
 #[link(name = "ntdll")]
 extern "system" {
     fn NtQuerySystemInformation(class: i32, buf: *mut c_void, len: u32, needed: *mut u32) -> i32;
+    fn NtQueryInformationProcess(process: HANDLE, class: i32, buf: *mut c_void, len: u32, needed: *mut u32) -> i32;
 }
 
 /// プロセスを 1 つずつ開く方法だと、保護された物（ウイルス対策など）の CPU 時間が取れない。
@@ -72,7 +85,15 @@ pub fn snapshot() -> HashMap<u32, Proc> {
             } else {
                 String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(e.name, e.name_bytes as usize / 2) })
             };
-            let p = Proc { name, created: e.created, cpu: (e.user + e.kernel) as u64, mem: e.working_set as u64 };
+            let p = Proc {
+                name,
+                created: e.created,
+                cpu: (e.user + e.kernel) as u64,
+                parent: e.parent as u32,
+                session: e.session,
+                mem: e.working_set as u64,
+                private: e.private as u64,
+            };
             out.insert(e.pid as u32, p);
         }
         if e.next == 0 {
@@ -80,6 +101,44 @@ pub fn snapshot() -> HashMap<u32, Proc> {
         }
         at = unsafe { at.add(e.next as usize) };
     }
+}
+
+/// プロセスの環境変数に、`names` のどれかがあるか。値は見ない。
+/// 権限が無くて開けない物は false。始まった直後などで読めないときは None。
+pub fn has_env(pid: u32, names: &[String]) -> Option<bool> {
+    // どれも x64 の並び。OS の内側の構造だが、Windows 10・11 で変わっていない
+    const PEB_PARAMETERS: usize = 0x20;
+    const PARAMETERS_ENVIRONMENT: usize = 0x80;
+    const PARAMETERS_ENVIRONMENT_SIZE: usize = 0x3F0;
+    const MAX_BYTES: usize = 1 << 20;
+    let Some(h) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ) else { return Some(false) };
+    let mut info = [0usize; 6]; // PROCESS_BASIC_INFORMATION。2 つ目が PEB の番地
+    let size = std::mem::size_of_val(&info) as u32;
+    if unsafe { NtQueryInformationProcess(h.raw(), 0, info.as_mut_ptr().cast(), size, null_mut()) } != 0 {
+        return None;
+    }
+    let number = |at: usize| {
+        let mut v = [0u64];
+        read_memory(&h, at, &mut v, 8).then_some(v[0] as usize).filter(|v| *v != 0)
+    };
+    let parameters = number(info[1].checked_add(PEB_PARAMETERS)?)?;
+    let at = number(parameters + PARAMETERS_ENVIRONMENT)?;
+    let bytes = number(parameters + PARAMETERS_ENVIRONMENT_SIZE)?.min(MAX_BYTES);
+    let mut env = vec![0u16; bytes / 2];
+    read_memory(&h, at, &mut env, bytes / 2 * 2).then(|| env_contains(&env, names))
+}
+
+fn read_memory<T>(h: &Handle, at: usize, to: &mut [T], bytes: usize) -> bool {
+    assert!(bytes <= std::mem::size_of_val(to));
+    unsafe { ReadProcessMemory(h.raw(), at as *const c_void, to.as_mut_ptr().cast(), bytes, null_mut()) != 0 }
+}
+
+/// `env` は "名前=値" を 0 で区切った並び
+fn env_contains(env: &[u16], names: &[String]) -> bool {
+    env.split(|c| *c == 0).any(|line| {
+        let name = line.split(|c| *c == b'=' as u16).next().unwrap_or(&[]);
+        names.iter().any(|n| String::from_utf16_lossy(name).eq_ignore_ascii_case(n))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,7 +186,7 @@ pub fn top(a: &HashMap<u32, Proc>, b: &HashMap<u32, Proc>, busy: u64, total: u64
 mod tests {
     use super::*;
     fn p(name: &str, cpu: u64) -> Proc {
-        Proc { name: name.into(), created: 1, cpu, mem: 1 << 30 }
+        Proc { name: name.into(), created: 1, cpu, mem: 1 << 30, ..Default::default() }
     }
 
     #[test]
@@ -151,5 +210,31 @@ mod tests {
     fn snapshot_sees_this_process() {
         let me = snapshot().remove(&std::process::id()).unwrap();
         assert!(me.name.starts_with("pc_load") && me.mem > 0);
+        assert!(me.private > 0 && me.private <= me.mem);
+        assert!(me.parent != 0 && me.session != 0);
+    }
+
+    #[test]
+    fn env_names_match_whole_and_ignore_case() {
+        let env: Vec<u16> = "=C:=C:\\x\0Path=CLAUDECODE=1\0ClaudeCode=1\0\0".encode_utf16().collect();
+        let has = |n: &str| env_contains(&env, &[n.to_string()]);
+        assert!(has("CLAUDECODE") && has("PATH"));
+        assert!(!has("CLAUDE") && !has("1"));
+        assert!(!env_contains(&env[..20], &["CLAUDECODE".into()])); // 値の中の文字には当たらない
+    }
+
+    #[test]
+    fn reads_env_of_another_process() {
+        let mut child = std::process::Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .env("PC_LOAD_TEST_MARK", "x")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let has = |n: &str| has_env(child.id(), &[n.to_string()]);
+        let got = (has("pc_load_test_mark"), has("PC_LOAD_TEST_OTHER"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(got, (Some(true), Some(false)));
     }
 }

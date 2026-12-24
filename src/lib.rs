@@ -1,4 +1,6 @@
+pub mod agent;
 pub mod config;
+pub mod gpu_procs;
 pub mod icon;
 pub mod nvml;
 pub mod procs;

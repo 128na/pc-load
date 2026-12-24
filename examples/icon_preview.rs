@@ -1,17 +1,25 @@
 //! アイコンの見本を拡大して BMP に書く。`cargo run --example icon_preview -- out.bmp`
-use pc_load::icon::{draw, Bar};
-use pc_load::stats::Level::*;
+use pc_load::icon::{draw, Bar, Load};
+use pc_load::stats::Level::{self, *};
 
 const ZOOM: usize = 6;
 const CELL: usize = 32 * ZOOM + 24;
 
+fn load(value: f64, level: Level, agent: f64) -> Bar {
+    Some(Load { value, level, agent: Some(agent) })
+}
+/// ディスクは AI の分を分けない
+fn disk(value: f64, level: Level) -> Bar {
+    Some(Load { value, level, agent: None })
+}
+
 fn main() {
     let out = std::env::args().nth(1).expect("出力先");
     let states: [[Bar; 4]; 4] = [
-        [Some((8.0, Low)), Some((0.0, Low)), Some((27.0, Low)), Some((3.0, Low))],
-        [Some((65.0, Medium)), Some((35.0, Low)), Some((70.0, Medium)), Some((50.0, Medium))],
-        [Some((100.0, High)), Some((95.0, High)), Some((88.0, High)), Some((85.0, High))],
-        [Some((97.0, High)), None, Some((62.0, Medium)), Some((12.0, Low))],
+        [load(8.0, Low, 0.0), load(0.0, Low, 0.0), load(27.0, Low, 7.0), disk(3.0, Low)],
+        [load(65.0, Medium, 45.0), load(35.0, Low, 0.0), load(70.0, Medium, 20.0), disk(50.0, Medium)],
+        [load(100.0, High, 70.0), load(95.0, High, 95.0), load(88.0, High, 40.0), disk(85.0, High)],
+        [load(97.0, High, 10.0), None, load(62.0, Medium, 50.0), disk(12.0, Low)],
     ];
     // 行: 暗い・明るいタスクバー × 16px（100%）・24px（150%）・32px（200%）
     let (w, h) = (CELL * states.len(), CELL * 6);

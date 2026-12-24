@@ -18,9 +18,10 @@ CPU・GPU・メモリ・ディスクの負荷を、通知領域のアイコン�
 | `src/stats.rs` | 段階の判定と期間の集計（OS に触れない） |
 | `src/report.rs` | CLI の JSON と表の組み立て（OS に触れない） |
 | `src/icon.rs` | アイコンの絵（OS に触れない） |
+| `src/agent.rs` | AI の分のプロセスの見分けと、CPU・メモリの内訳（OS に触れない） |
 | `src/store.rs` | 記録の追記・読み出し・古い分の削除 |
 | `src/config.rs`・`config.default.toml` | 設定。初めの値は両方にあり、一致をテストで確かめる |
-| `src/sampler.rs`・`sys.rs`・`nvml.rs`・`procs.rs` | 計測（Win32・NVML） |
+| `src/sampler.rs`・`sys.rs`・`nvml.rs`・`procs.rs`・`gpu_procs.rs` | 計測（Win32・NVML・パフォーマンス カウンター） |
 | `src/bin/` | `pc-load`（CLI）と `pc-load-tray`（常駐） |
 
 ## 確かめ方
