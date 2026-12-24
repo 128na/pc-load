@@ -2,7 +2,7 @@
 use crate::config::Config;
 use crate::sampler::busiest;
 use crate::stats::{round1, summarize, Point, Threshold};
-use crate::store::{percent, series, Sample};
+use crate::store::{percent, percent_of, series, Sample};
 use crate::sys::Drive;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -86,6 +86,36 @@ fn item(i: &Input, th: Threshold, f: impl Fn(&Sample) -> Option<f64>, err_key: &
     m
 }
 
+/// `total` のうち、`part` の分（%）。測り方の違いで全体を超えないようにそろえる。
+fn part(i: &Input, total: impl Fn(&Sample) -> Option<f64>, part: impl Fn(&Sample) -> Option<f64>, err_key: &str) -> Value {
+    let th = Threshold { medium: 0.0, high: 0.0 };
+    let (all, points) = (series(i.samples, &total), series(i.samples, &part));
+    let cap = |v: Option<f64>, all: Option<f64>| Some(round1(v?.min(all?)));
+    let window = |secs| cap(summarize(&points, i.now, secs, th).map(|w| w.avg), summarize(&all, i.now, secs, th).map(|w| w.avg));
+    let now = match i.live {
+        Some(s) => cap(part(s), total(s)),
+        None => window(60.0),
+    };
+    let mut m = Map::new();
+    m.insert("status".into(), if now.is_some() { "ok" } else { "unavailable" }.into());
+    if now.is_none() {
+        let last = i.live.or(i.samples.last());
+        m.insert("error".into(), last.and_then(|s| s.err.get(err_key)).map_or("not measured", String::as_str).into());
+    }
+    m.insert("now".into(), now.into());
+    m.insert("avg_5m".into(), window(300.0).into());
+    let mut long = |secs: f64, name: &str| {
+        m.insert(format!("avg_{name}"), window(secs).into());
+        let covered = summarize(&points, i.now, secs, th).map_or(0.0, |w| w.covered_s.round());
+        m.insert(format!("measured_s_{name}"), covered.into());
+    };
+    long(HOUR, "1h");
+    if i.day {
+        long(DAY, "24h");
+    }
+    m.into()
+}
+
 fn capacity(i: &Input, m: &mut Map<String, Value>, f: impl Fn(&Sample) -> Option<(f64, f64)>) {
     let cur = i.live.or(i.samples.last()).and_then(&f);
     m.insert("free_gb".into(), cur.map(|(u, t)| round1(t - u)).into());
@@ -113,12 +143,19 @@ pub fn build(i: &Input) -> Value {
         history.insert(format!("complete_{name}"), (got > 0.0 && got >= need).into());
     }
 
+    let mut cpu = item(i, c.cpu, |s| s.cpu, "cpu");
+    cpu.insert("agent".into(), part(i, |s| s.cpu, |s| s.agent.cpu, "agent"));
+    cpu.insert("unknown".into(), part(i, |s| s.cpu, |s| s.agent.cpu_unknown, "agent"));
     let mut gpu = item(i, c.gpu, |s| s.gpu, "gpu");
+    gpu.insert("agent".into(), part(i, |s| s.gpu, |s| s.agent.gpu, "gpu_agent"));
     let mut gpu_mem = item(i, c.gpu_memory, |s| percent(s.gpu_mem), "gpu");
     capacity(i, &mut gpu_mem, |s| s.gpu_mem);
+    let gpu_mem_agent = |s: &Sample| percent_of(s.agent.gpu_mem, s.gpu_mem);
+    gpu_mem.insert("agent".into(), part(i, |s| percent(s.gpu_mem), gpu_mem_agent, "gpu_agent"));
     gpu.insert("memory".into(), gpu_mem.into());
     let mut memory = item(i, c.memory, |s| percent(s.mem), "memory");
     capacity(i, &mut memory, |s| s.mem);
+    memory.insert("agent".into(), part(i, |s| percent(s.mem), |s| percent_of(s.agent.mem, s.mem), "agent"));
 
     // 途中で外したドライブも、記録があれば出す
     let mut names: BTreeSet<&str> = i.samples.iter().flat_map(|s| s.disks.keys().map(String::as_str)).collect();
@@ -148,7 +185,7 @@ pub fn build(i: &Input) -> Value {
             "last_record_age_s": i.last_age.map(f64::round),
         },
         "history": history,
-        "cpu": item(i, c.cpu, |s| s.cpu, "cpu"),
+        "cpu": cpu,
         "gpu": gpu,
         "memory": memory,
         "disk": { "busiest": busiest(&now_values).map(|b| b.0), "drives": drives },
@@ -218,6 +255,12 @@ pub fn text(v: &Value) -> String {
         if m["status"] == "unavailable" {
             s += &format!("            測れない: {}\n", m["error"].as_str().unwrap_or(""));
         }
+        for (label, key) in [("  うちAI", "agent"), ("  不明", "unknown")] {
+            let Some(p) = m.get(key) else { continue };
+            let pad = " ".repeat(if key == "agent" { 4 } else { 6 });
+            let cell = |v: &Value| v.as_f64().map_or("     －   ".into(), |n| format!("{n:5.1}%   "));
+            s += &format!("{label}{pad}{}  {}  {}\n", cell(&p["now"]), cell(&p["avg_5m"]), cell(&p["avg_1h"]));
+        }
     };
     let free = |m: &Value| match (m["free_gb"].as_f64(), m["total_gb"].as_f64()) {
         (Some(f), Some(t)) => format!("  空き {f:.1} / {t:.1} GB"),
@@ -252,6 +295,7 @@ pub fn text(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::AgentLoad;
     const NOW: f64 = 1_000_000.0;
 
     fn sample(ago: f64, cpu: f64) -> Sample {
@@ -263,6 +307,7 @@ mod tests {
             gpu_mem: None,
             mem: Some((32.0, 128.0)),
             disks: [("C:".to_string(), Some(cpu)), ("D:".to_string(), Some(1.0))].into(),
+            agent: AgentLoad { cpu: Some(cpu / 2.0), cpu_unknown: Some(3.0), mem: Some(8.0), gpu: None, gpu_mem: None },
             err: [("gpu".to_string(), "no driver".to_string())].into(),
         }
     }
@@ -301,6 +346,27 @@ mod tests {
         assert_eq!(v["memory"]["free_gb"], 96.0);
         assert_eq!(v["disk"]["busiest"], "C:");
         assert!(v["cpu"].get("avg_24h").is_none());
+    }
+
+    #[test]
+    fn agent_part() {
+        let mut s = hour(|ago| if ago < 60.0 { 90.0 } else { 10.0 });
+        let v = run(&s, Monitor::Running, None);
+        assert_eq!(v["cpu"]["agent"]["now"], 45.0);
+        assert_eq!(v["cpu"]["agent"]["avg_5m"], 13.0);
+        assert_eq!(v["cpu"]["agent"]["measured_s_1h"], 3600.0);
+        assert_eq!(v["cpu"]["unknown"]["now"], 3.0);
+        assert_eq!(v["memory"]["agent"]["now"], 6.3); // 8 / 128 GB
+        // 測れないのは 0 と違う
+        assert_eq!(v["gpu"]["agent"]["now"], Value::Null);
+        assert_eq!(v["gpu"]["agent"]["status"], "unavailable");
+        assert!(v["disk"]["drives"][0].get("agent").is_none());
+        // 全体を超えない
+        for x in &mut s {
+            x.agent.cpu = Some(95.0);
+        }
+        assert_eq!(run(&s, Monitor::Running, None)["cpu"]["agent"]["now"], 90.0);
+        assert_eq!(run(&s, Monitor::Stopped, Some(&sample(0.0, 70.0)))["cpu"]["agent"]["now"], 35.0);
     }
 
     #[test]

@@ -63,7 +63,7 @@ fn main() -> ExitCode {
     let mut live_sample = None;
     let mut tops = None;
     if live || top {
-        let mut sampler = live.then(Sampler::new);
+        let mut sampler = live.then(|| Sampler::new(&cfg.agent));
         let before = top.then(|| (procs::snapshot(), sys::cpu_times()));
         std::thread::sleep(Duration::from_secs(1));
         live_sample = sampler.as_mut().and_then(|s| s.sample(f64::MAX));

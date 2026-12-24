@@ -18,6 +18,11 @@ pub fn wide(s: &str) -> Vec<u16> {
 }
 
 pub struct Handle(HANDLE);
+impl Handle {
+    pub fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
 impl Drop for Handle {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
@@ -56,6 +61,11 @@ fn open_device(path: &str) -> Option<Handle> {
         CreateFileW(wide(path).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut())
     };
     (h != INVALID_HANDLE_VALUE).then(|| Handle(h))
+}
+
+pub fn open_process(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<Handle> {
+    let h = unsafe { OpenProcess(access, 0, pid) };
+    (!h.is_null()).then(|| Handle(h))
 }
 
 fn ioctl<I, O>(h: &Handle, code: u32, input: Option<&I>) -> Option<O> {

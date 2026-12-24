@@ -1,4 +1,5 @@
 //! 設定（~/.pc-load/config.toml）。常駐と CLI の両方がここを通して同じ境目を使う。
+use crate::agent::Marks;
 use crate::stats::Threshold;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ pub const DEFAULT_TOML: &str = include_str!("../config.default.toml");
 pub struct Config {
     /// 測る間隔（秒）
     pub interval_s: u32,
+    pub agent: Marks,
     pub cpu: Threshold,
     pub gpu: Threshold,
     pub gpu_memory: Threshold,
@@ -22,6 +24,7 @@ impl Default for Config {
         let t = |medium, high| Threshold { medium, high };
         Config {
             interval_s: 5,
+            agent: Marks::default(),
             cpu: t(50.0, 85.0),
             gpu: t(50.0, 85.0),
             gpu_memory: t(60.0, 85.0),
@@ -36,6 +39,10 @@ impl Config {
         let c: Config = toml::from_str(text).map_err(|e| e.message().to_string())?;
         if !(1..=60).contains(&c.interval_s) {
             return Err("interval_s must be 1..60".into());
+        }
+        // 空の名前は、Windows が隠して持つ "=C:=…" の行に当たってしまう
+        if c.agent.processes.iter().chain(&c.agent.env).any(|n| n.is_empty() || n.contains('=')) {
+            return Err("agent: names must not be empty or contain '='".into());
         }
         for (name, t) in [
             ("cpu", c.cpu),
@@ -91,6 +98,9 @@ mod tests {
         let c = Config::parse("[cpu]\nmedium = 30\nhigh = 60\n").unwrap();
         assert_eq!(c.cpu, Threshold { medium: 30.0, high: 60.0 });
         assert_eq!(c.disk, Config::default().disk);
+        assert_eq!(c.agent, Config::default().agent);
+        let c = Config::parse("[agent]\nprocesses = [\"codex.exe\"]\nenv = []\n").unwrap();
+        assert_eq!((c.agent.processes, c.agent.env), (vec!["codex.exe".to_string()], vec![]));
     }
 
     #[test]
@@ -99,5 +109,6 @@ mod tests {
         assert!(Config::parse("interval_s = 0").is_err());
         assert!(Config::parse("interval = 5").is_err());
         assert!(Config::parse("[cpu").is_err());
+        assert!(Config::parse("[agent]\nenv = [\"\"]").is_err());
     }
 }

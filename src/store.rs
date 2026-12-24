@@ -5,6 +5,21 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// 負荷のうち AI の分。どれも、その計測で測れなかったときは None。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentLoad {
+    pub cpu: Option<f64>,
+    /// 使われた CPU のうち、どのプロセスの物か分からない分（%）
+    pub cpu_unknown: Option<f64>,
+    /// GiB
+    pub mem: Option<f64>,
+    /// 区間の平均。全体の `gpu` は瞬間の値なので、1 回ごとに比べると超えることがある
+    pub gpu: Option<f64>,
+    /// GiB
+    pub gpu_mem: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
     /// 計測の終わり（UNIX 秒）
@@ -18,12 +33,20 @@ pub struct Sample {
     pub mem: Option<(f64, f64)>,
     /// ドライブの名前（"C:" など）→ 使用中の時間の割合（%）
     pub disks: BTreeMap<String, Option<f64>>,
+    /// 無いのは、内訳を測る前の版の記録
+    #[serde(default)]
+    pub agent: AgentLoad,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub err: BTreeMap<String, String>,
 }
 
 pub fn percent(used_total: Option<(f64, f64)>) -> Option<f64> {
     used_total.filter(|x| x.1 > 0.0).map(|(u, t)| u / t * 100.0)
+}
+
+/// 全体に対する、AI の分の量の割合（%）
+pub fn percent_of(part: Option<f64>, used_total: Option<(f64, f64)>) -> Option<f64> {
+    percent(part.zip(used_total).map(|(p, (_, total))| (p, total)))
 }
 
 pub fn series(samples: &[Sample], f: impl Fn(&Sample) -> Option<f64>) -> Vec<Point> {
@@ -117,6 +140,12 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(19_782), (2024, 2, 29));
         assert_eq!(civil(20_810), (2026, 12, 23));
+    }
+
+    #[test]
+    fn reads_records_without_agent() {
+        let old = r#"{"t":1.0,"dt":5.0,"cpu":3.0,"gpu":null,"gpu_mem":null,"mem":[1.0,2.0],"disks":{}}"#;
+        assert_eq!(serde_json::from_str::<Sample>(old).unwrap().agent, AgentLoad::default());
     }
 
     #[test]

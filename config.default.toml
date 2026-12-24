@@ -5,6 +5,12 @@
 # 測る間隔（秒、1〜60）
 interval_s = 5
 
+# AI の作業とみなすプロセス。どちらかに当たるプロセスと、その子孫を数える。
+# processes は起動元の実行ファイル名、env は起動元が付ける環境変数の名前（値は見ない）
+[agent]
+processes = ["claude.exe"]
+env = ["CLAUDECODE"]
+
 [cpu]
 medium = 50
 high = 85

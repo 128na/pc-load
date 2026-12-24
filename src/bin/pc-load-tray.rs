@@ -2,10 +2,10 @@
 #![windows_subsystem = "windows"]
 
 use pc_load::config::{self, Config};
-use pc_load::icon::{self, Bar};
+use pc_load::icon::{self, Bar, Load};
 use pc_load::sampler::{busiest, Sampler};
 use pc_load::stats::{summarize, Point, Threshold};
-use pc_load::store::{self, percent, series, Sample};
+use pc_load::store::{self, percent, percent_of, series, Sample};
 use pc_load::sys::{self, wide};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -78,7 +78,7 @@ fn main() {
         }
         let mut app = App {
             hwnd,
-            sampler: Sampler::new(),
+            sampler: Sampler::new(&Config::default().agent),
             recent: VecDeque::new(),
             config: Config::default(),
             config_error: None,
@@ -173,6 +173,7 @@ impl App {
         self.config_mtime = mtime;
         let before = self.config.interval_s;
         (self.config, self.config_error) = Config::load(&path);
+        self.sampler.set_marks(&self.config.agent);
         if first || before != self.config.interval_s {
             unsafe { SetTimer(self.hwnd, TIMER, self.config.interval_s * 1000, None) };
         }
@@ -206,6 +207,13 @@ impl App {
         let gpu = avg(series(recent, |s| s.gpu), c.gpu);
         let gpu_mem = avg(series(recent, |s| percent(s.gpu_mem)), c.gpu_memory);
         let mem = avg(series(recent, |s| percent(s.mem)), c.memory);
+        // 全体と AI の分は測り方が違うので、平均してから、全体を超えないようにそろえる
+        let part = |f: &dyn Fn(&Sample) -> Option<f64>, all: Option<f64>| Some(avg(series(recent, f), c.cpu)?.min(all?));
+        let cpu_ai = part(&|s| s.agent.cpu, cpu);
+        let cpu_unknown = part(&|s| s.agent.cpu_unknown, cpu);
+        let gpu_ai = part(&|s| s.agent.gpu, gpu);
+        let gpu_mem_ai = part(&|s| percent_of(s.agent.gpu_mem, s.gpu_mem), gpu_mem);
+        let mem_ai = part(&|s| percent_of(s.agent.mem, s.mem), mem);
         let last = recent.last();
         let disks: BTreeMap<String, Option<f64>> = last
             .map(|l| l.disks.keys())
@@ -215,31 +223,41 @@ impl App {
             .collect();
         let disk = busiest(&disks);
 
-        let bar = |v: Option<f64>, th: Threshold| -> Bar { v.map(|v| (v, th.level(v))) };
-        let bars = [bar(cpu, c.cpu), bar(gpu, c.gpu), bar(mem, c.memory), bar(disk.map(|d| d.1), c.disk)];
+        let bar = |v: Option<f64>, agent: Option<f64>, th: Threshold| -> Bar {
+            v.map(|value| Load { value, level: th.level(value), agent })
+        };
+        let bars = [
+            bar(cpu, cpu_ai, c.cpu),
+            bar(gpu, gpu_ai, c.gpu),
+            bar(mem, mem_ai, c.memory),
+            bar(disk.map(|d| d.1), None, c.disk),
+        ];
 
         let line = |name: &str, v: Option<f64>, th: Threshold| match v {
             Some(v) => format!("{name} {v:.0}% {}", th.level(v).ja()),
             None => format!("{name} －"),
         };
-        let free = |m: Option<(f64, f64)>| m.map_or(String::new(), |(u, t)| format!("（空き{:.0}GB）", t - u));
+        let ai = |v: Option<f64>| v.map_or("AI －".to_string(), |v| format!("AI {v:.0}%"));
+        let free = |m: Option<(f64, f64)>| m.map_or(String::new(), |(u, t)| format!("・空き{:.0}GB", t - u));
+        let unknown = cpu_unknown.map_or(String::new(), |v| format!("・不明{v:.0}%"));
         let mut tip = if last.is_none() {
             "pc-load 計測中".to_string()
         } else {
             [
-                line("CPU", cpu, c.cpu),
-                line("GPU", gpu, c.gpu),
-                line("GPUメモリ", gpu_mem, c.gpu_memory) + &free(last.and_then(|s| s.gpu_mem)),
-                line("メモリ", mem, c.memory) + &free(last.and_then(|s| s.mem)),
+                line("CPU", cpu, c.cpu) + &format!("（{}{unknown}）", ai(cpu_ai)),
+                line("GPU", gpu, c.gpu) + &format!("（{}）", ai(gpu_ai)),
+                line("GPUメモリ", gpu_mem, c.gpu_memory) + &format!("（{}{}）", ai(gpu_mem_ai), free(last.and_then(|s| s.gpu_mem))),
+                line("メモリ", mem, c.memory) + &format!("（{}{}）", ai(mem_ai), free(last.and_then(|s| s.mem))),
                 line(&format!("ディスク {}", disk.map_or("", |d| d.0)), disk.map(|d| d.1), c.disk),
             ]
             .join("\n")
         };
+        // ツールチップは 127 文字までなので、切れて困る物を先に置く
         if self.config_error.is_some() {
-            tip += "\n設定に誤りあり";
+            tip = format!("設定に誤りあり\n{tip}");
         }
         if self.write_error {
-            tip += "\n記録を書けない";
+            tip = format!("記録を書けない\n{tip}");
         }
         self.update(&bars, tip);
     }
