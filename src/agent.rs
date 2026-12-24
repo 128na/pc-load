@@ -2,7 +2,7 @@
 use crate::procs::Proc;
 use crate::sys::GIB;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// AI の作業とみなす目印。どれか 1 つに当たれば、そのプロセスと子孫を AI の分とする。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -47,14 +47,21 @@ impl Tracker {
         &self.marks
     }
 
-    pub fn is_agent(&self, pid: u32) -> bool {
-        self.prev.get(&pid).is_some_and(|p| self.known.get(&(pid, p.created)) == Some(&true))
+    /// 目印を変える。判定だけをやり直し、写しは残す（次の回も区間の差が取れるように）。
+    pub fn set_marks(&mut self, marks: Marks) {
+        self.marks = marks;
+        self.known.clear();
+    }
+
+    /// 最後の写しで AI の分だったプロセス。写しが取れていなければ None。
+    pub fn agents(&self) -> Option<HashSet<u32>> {
+        let is_agent = |(pid, p): &(&u32, &Proc)| self.known.get(&(**pid, p.created)) == Some(&true);
+        (!self.prev.is_empty()).then(|| self.prev.iter().filter(is_agent).map(|(pid, _)| *pid).collect())
     }
 
     /// AI の分のメモリ（GiB）。ほかと共有していない分だけなので、足しても重ならない。
     pub fn memory(&self) -> Option<f64> {
-        let sum: u64 = self.prev.iter().filter(|(pid, _)| self.is_agent(**pid)).map(|(_, p)| p.private).sum();
-        (!self.prev.is_empty()).then_some(sum as f64 / GIB)
+        Some(self.agents()?.iter().map(|pid| self.prev[pid].private).sum::<u64>() as f64 / GIB)
     }
 
     /// 新しい写しに進み、前回からの CPU の内訳を返す。写しのどちらかが取れていなければ None。
@@ -108,6 +115,11 @@ mod tests {
     }
     fn no_env(_: u32, _: &Proc) -> Option<bool> {
         Some(false)
+    }
+    impl Tracker {
+        fn is_agent(&self, pid: u32) -> bool {
+            self.agents().unwrap().contains(&pid)
+        }
     }
     fn tracker() -> Tracker {
         Tracker::new(Marks::default())
@@ -166,12 +178,22 @@ mod tests {
     }
 
     #[test]
+    fn changing_marks_keeps_the_interval() {
+        let mut t = tracker();
+        let at = |cpu| Procs::from([(20, p("claude.exe", 1, 2, cpu)), (30, p("codex.exe", 1, 3, cpu * 2))]);
+        t.advance(at(0), 0, 100, no_env);
+        t.set_marks(Marks { processes: vec!["codex.exe".into()], env: vec![] });
+        assert_eq!(t.advance(at(10), 30, 100, no_env), Some(Share { cpu: 20.0, cpu_unknown: 0.0 }));
+        assert!(!t.is_agent(20) && t.is_agent(30));
+    }
+
+    #[test]
     fn failed_snapshot_is_not_zero() {
         let mut t = tracker();
         let now = || Procs::from([(20, p("claude.exe", 1, 2, 1000))]);
         t.advance(now(), 0, 100, no_env);
         assert_eq!(t.advance(Procs::new(), 50, 100, no_env), None);
-        assert_eq!(t.memory(), None);
+        assert_eq!((t.memory(), t.agents()), (None, None));
         assert_eq!(t.advance(now(), 50, 100, no_env), None); // 累計を区間の値と取り違えない
         assert_eq!(t.advance(now(), 50, 100, no_env), Some(Share { cpu: 0.0, cpu_unknown: 50.0 }));
     }

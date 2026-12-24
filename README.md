@@ -66,7 +66,7 @@ JSON は ASCII だけで出す（日本語は `\u` の形）。PowerShell と Gi
 
 ### AI の分（`agent`）
 
-`status`（測れないときは `error`）、`now`・`avg_5m`・`avg_1h`、`measured_s_1h` が入る。値は親の項目と同じ「PC 全体に対する割合（%）」で、段階は付かない。`cpu.value` が 90 で `cpu.agent.now` が 60 なら、90% のうち 60% 分が AI。
+`status`（測れないときは `error`）、`now`・`avg_5m`・`avg_1h`、`measured_s_1h` が入る。値は親の項目と同じ「PC 全体に対する割合（%）」で、段階は付かない。`cpu.value` が 90 で `cpu.agent.now` が 60 なら、90% のうち 60% 分が AI。平均は AI の分を測れた時間（`measured_s_1h`）だけで出すので、内訳の無い古い記録が残る間は、親の平均と期間がずれる。
 
 次のどちらかに当たるプロセスと、その子孫を数える。
 

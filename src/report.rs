@@ -89,7 +89,9 @@ fn item(i: &Input, th: Threshold, f: impl Fn(&Sample) -> Option<f64>, err_key: &
 /// `total` のうち、`part` の分（%）。測り方の違いで全体を超えないようにそろえる。
 fn part(i: &Input, total: impl Fn(&Sample) -> Option<f64>, part: impl Fn(&Sample) -> Option<f64>, err_key: &str) -> Value {
     let th = Threshold { medium: 0.0, high: 0.0 };
-    let (all, points) = (series(i.samples, &total), series(i.samples, &part));
+    let points = series(i.samples, &part);
+    // 比べる全体も、AI の分を測れた時間だけにする。内訳の無い古い記録に引きずられないため
+    let all = series(i.samples, |s| part(s).and_then(|_| total(s)));
     let cap = |v: Option<f64>, all: Option<f64>| Some(round1(v?.min(all?)));
     let window = |secs| cap(summarize(&points, i.now, secs, th).map(|w| w.avg), summarize(&all, i.now, secs, th).map(|w| w.avg));
     let now = match i.live {
@@ -367,6 +369,14 @@ mod tests {
         }
         assert_eq!(run(&s, Monitor::Running, None)["cpu"]["agent"]["now"], 90.0);
         assert_eq!(run(&s, Monitor::Stopped, Some(&sample(0.0, 70.0)))["cpu"]["agent"]["now"], 35.0);
+        // 内訳の無い古い記録（10%）は、AI の平均を下げない
+        let mut s = hour(|ago| if ago < 300.0 { 90.0 } else { 10.0 });
+        for x in s.iter_mut().filter(|x| x.t <= NOW - 300.0) {
+            x.agent = AgentLoad::default();
+        }
+        let v = run(&s, Monitor::Running, None);
+        assert_eq!(v["cpu"]["agent"]["avg_1h"], 45.0);
+        assert_eq!(v["cpu"]["agent"]["measured_s_1h"], 300.0);
     }
 
     #[test]

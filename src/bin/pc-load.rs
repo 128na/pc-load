@@ -14,7 +14,7 @@ pc-load: CPU・GPU・メモリ・ディスクの負荷を返す（既定は JSON
   pc-load            今・5分・1時間の負荷を JSON で返す
   pc-load --text     人が読む表で返す
   pc-load --day      24 時間の平均・最大・高の割合も返す
-  pc-load --live     「今」を、記録ではなくその場で 1 秒測った値にする
+  pc-load --live     「今」を、記録ではなくその場で 1 秒測った値にする（準備を含めて 2 秒あまり）
   pc-load --top      CPU・メモリの多いプロセスの上位 3 つも返す（1 秒かかる）
   pc-load stop       常駐（pc-load-tray）を止める
   pc-load --version
