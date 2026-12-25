@@ -1,3 +1,6 @@
+
+<img width="288" height="173" alt="preview" src="https://github.com/user-attachments/assets/006361e7-4a86-4875-85ed-06d57a420e07" />
+
 # pc-load
 
 CPU・GPU・メモリ・ディスクの負荷を、タスクバーの時計の横の小さな棒グラフで見るための Windows 11 用アプリ。CLI からも同じ負荷を JSON で読める。
